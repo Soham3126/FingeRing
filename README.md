@@ -44,5 +44,3 @@ It has had very little testing so far. If it misbehaves, see [Troubleshooting](T
 [How to play](HOW-TO-PLAY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Privacy](PRIVACY.md) · [Changelog](CHANGELOG.md) · [Licence](LICENSE.md) · [Third-party software](THIRD-PARTY-LICENSES.md)
 
 Found a problem? [Open an issue](../../issues).
-
-Made by [Soham3126](https://github.com/Soham3126), with development help from Claude.
