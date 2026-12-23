@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FingeRing camera test</title>
+<style>
+  body { margin:0; background:#0b0b1e; color:#eee; font:16px/1.5 system-ui,sans-serif; text-align:center; padding:16px; }
+  h1 { color:#ff2fd0; margin:8px 0; }
+  button { font:600 18px system-ui; padding:12px 32px; border-radius:12px; border:2px solid #22e4ff; background:#15152e; color:#fff; cursor:pointer; }
+  button:disabled { opacity:.4; cursor:default; }
+  canvas { display:block; margin:12px auto; width:min(640px,100%); background:#000; border-radius:12px; }
+  #status { min-height:1.5em; }
+  #report { color:#7cff5a; font-family:monospace; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<h1>FingeRing camera test</h1>
+<p>Press Start, allow the camera, then raise both index fingers and move them quickly.<br>
+The camera picture stays in your browser and is not uploaded.</p>
+<button id="start">Start camera</button>
+<p id="status"></p>
+<canvas id="view" width="640" height="480"></canvas>
+<div id="report"></div>
+<script type="module">
+const $ = id => document.getElementById(id);
+const say = t => $('status').textContent = t;
+const view = $('view'), ctx = view.getContext('2d');
+
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  try {
+    say('Asking for the camera...');
+    const stream = await navigator.mediaDevices.getUserMedia(
+      { video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } } });
+    const video = document.createElement('video');
+    video.muted = true; video.playsInline = true; video.srcObject = stream;
+    await video.play();
+
+    say('Loading hand tracking (the first time takes a little while)...');
+    const { FilesetResolver, HandLandmarker } = await import('./mp/vision_bundle.mjs');
+    const files = await FilesetResolver.forVisionTasks('./mp/wasm');
+    const make = delegate => HandLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: './mp/hand_landmarker.task', delegate },
+      runningMode: 'VIDEO', numHands: 2,
+      minHandDetectionConfidence: 0.4, minHandPresenceConfidence: 0.3, minTrackingConfidence: 0.3 });
+    let tracker, kind = 'GPU';
+    try { tracker = await make('GPU'); }
+    catch (e) { kind = 'CPU'; tracker = await make('CPU'); }
+
+    say('Running. Move your fingers, then send a screenshot of this page.');
+    view.width = video.videoWidth; view.height = video.videoHeight;
+    let last = -1, frames = 0, spent = 0, both = 0, since = performance.now();
+    const loop = () => {
+      requestAnimationFrame(loop);
+      if (video.currentTime === last) return;          // no new camera picture yet
+      last = video.currentTime;
+      const t0 = performance.now();
+      const hands = tracker.detectForVideo(video, t0).landmarks;
+      spent += performance.now() - t0; frames++;
+      if (hands.length === 2) both++;
+      ctx.save(); ctx.translate(view.width, 0); ctx.scale(-1, 1);   // mirror
+      ctx.drawImage(video, 0, 0, view.width, view.height); ctx.restore();
+      hands.forEach((h, i) => {
+        ctx.beginPath();
+        ctx.arc((1 - h[8].x) * view.width, h[8].y * view.height, 10, 0, 7);
+        ctx.fillStyle = i ? '#ff2fd0' : '#22e4ff'; ctx.fill();
+      });
+      const secs = (t0 - since) / 1000;
+      if (secs >= 2) {
+        $('report').textContent =
+          `pictures per second: ${(frames / secs).toFixed(0)}\n` +
+          `tracking time: ${(spent / frames).toFixed(0)} ms (${kind})\n` +
+          `both hands seen: ${(100 * both / frames).toFixed(0)}%\n` +
+          `camera: ${video.videoWidth}x${video.videoHeight}`;
+        frames = 0; spent = 0; both = 0; since = t0;
+      }
+    };
+    loop();
+  } catch (e) {
+    say('It did not work: ' + e.name + ' - ' + e.message);
+    $('start').disabled = false;
+  }
+};
+</script>
+</body>
+</html>
