@@ -26,15 +26,91 @@
 
   const fail = (msg, e) => { state = 'failed'; error = true; status = msg; if (e) console.error(e); };
 
-  function result(ms, tips) {
+  // A fast flick blurs the hand and the detector can lose it for a few pictures.
+  // Meanwhile, follow the last known fingertip from picture to picture.
+  const R = 7, REACH = 36, LIMIT = 4;
+  let oldGray = null, oldTips = [];          // tips: [x, y, pictures followed]
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+  // where the little square around (x, y) in picture a has moved to in picture b
+  function seek(a, b, w, h, x, y) {
+    x = Math.round(x); y = Math.round(y);
+    if (x < R || y < R || x >= w - R || y >= h - R) return null;
+    let bx = 0, by = 0, best = Infinity;
+    const tryAt = (nx, ny, skip) => {     // skip = 2 compares every other pixel
+      if (nx < R || ny < R || nx >= w - R || ny >= h - R) return;
+      let sum = 0;
+      for (let j = -R; j <= R && sum < best; j += skip) {
+        const p = (y + j) * w + x, q = (ny + j) * w + nx;
+        for (let i = -R; i <= R; i += skip) sum += Math.abs(a[p + i] - b[q + i]);
+      }
+      if (sum < best) { best = sum; bx = nx; by = ny; }
+    };
+    for (let dy = -REACH; dy <= REACH; dy += 2)      // rough look first...
+      for (let dx = -REACH; dx <= REACH; dx += 2) tryAt(x + dx, y + dy, 2);
+    const cx = bx, cy = by;
+    best = Infinity;
+    for (let dy = -1; dy <= 1; dy++)                  // ...then exactly
+      for (let dx = -1; dx <= 1; dx++) tryAt(cx + dx, cy + dy, 1);
+    return best / (2 * R + 1) ** 2 > 25 ? null : [bx, by];
+  }
+
+  // slight blur, so the rough look cannot step over the right place
+  function soften(g, w, h) {
+    const out = g.slice();
+    for (let y = 1; y < h - 1; y++)
+      for (let x = 1, p = y * w + 1; x < w - 1; x++, p++)
+        out[p] = (g[p] * 4 + (g[p - 1] + g[p + 1] + g[p - w] + g[p + w]) * 2 +
+          g[p - w - 1] + g[p - w + 1] + g[p + w - 1] + g[p + w + 1]) >> 4;
+    return out;
+  }
+
+  function follow(gray, w, h, found) {
+    gray = soften(gray, w, h);
+    const out = found.map(([x, y]) => [x, y, 0]);
+    const missing = oldTips.length - found.length;
+    if (missing > 0 && oldGray && oldGray.length === gray.length) {
+      // the old fingertips farthest from every detected one are the lost ones
+      const nearest = t => found.length ? Math.min(...found.map(f => dist(t, f))) : 9;
+      for (const [x, y, n] of [...oldTips].sort((a, b) => nearest(b) - nearest(a)).slice(0, missing)) {
+        if (n >= LIMIT) continue;
+        const to = seek(oldGray, gray, w, h, x * w, y * h);
+        if (!to) continue;
+        // following it backwards must lead to where it started
+        const back = seek(gray, oldGray, w, h, to[0], to[1]);
+        if (!back || dist(back, [Math.round(x * w), Math.round(y * h)]) > 3) continue;
+        const next = [to[0] / w, to[1] / h];
+        if (dist(next, [x, y]) > 0.3 || found.some(f => dist(next, f) < 0.07)) continue;
+        out.push([next[0], next[1], n + 1]);
+      }
+    }
+    oldGray = gray; oldTips = out.slice(0, 2);
+    return oldTips.map(([x, y]) => [+x.toFixed(4), +y.toFixed(4)]);
+  }
+
+  let kind = '', done = 0, spent = 0, since = performance.now(), speed = '';
+
+  function result(ms, tips, took) {
     busy = false;
+    const w = small.width, h = small.height;
+    const d = pen.getImageData(0, 0, w, h).data;     // the picture just searched (mirrored)
+    const gray = new Uint8Array(w * h);
     let light = 0;
-    const d = pen.getImageData(0, 0, small.width, small.height).data;
-    for (let i = 0; i < d.length; i += 4 * 61) light += (d[i] + d[i + 1] + d[i + 2]) / 3;
+    for (let i = 0; i < gray.length; i++) {
+      gray[i] = (d[4 * i] * 77 + d[4 * i + 1] * 150 + d[4 * i + 2] * 29) >> 8;
+      light += gray[i];
+    }
     queue.push({ ms, aspect: video.videoWidth / video.videoHeight,
-      b: Math.round(light / Math.ceil(d.length / (4 * 61))),
-      p: tips.map(([x, y]) => [+(1 - x).toFixed(4), +y.toFixed(4)]) });   // mirrored
+      b: Math.round(light / gray.length),
+      p: follow(gray, w, h, tips.map(([x, y]) => [1 - x, y])) });
     if (queue.length > 5) queue.shift();
+    done++; spent += took;
+    const now = performance.now();
+    if (now - since >= 1000) {
+      speed = `${Math.round(done * 1000 / (now - since))} pictures a second, ${Math.round(spent / done)} ms each, ` +
+        `${kind}${worker ? '' : ' (page)'}`;
+      done = 0; spent = 0; since = now;
+    }
   }
 
   async function onPageTracker() {
@@ -44,7 +120,8 @@
       baseOptions: { modelAssetPath: base + 'mp/hand_landmarker.task', delegate },
       runningMode: 'VIDEO', numHands: 2,
       minHandDetectionConfidence: 0.4, minHandPresenceConfidence: 0.3, minTrackingConfidence: 0.3 });
-    try { local = await make('GPU'); } catch (e) { local = await make('CPU'); }
+    kind = 'GPU';
+    try { local = await make('GPU'); } catch (e) { kind = 'CPU'; local = await make('CPU'); }
   }
 
   function startWorker() {
@@ -53,8 +130,12 @@
       const w = new Worker(base + 'fr-worker.js');
       w.onerror = e => no(e.message);
       w.onmessage = ({ data }) => {
-        if (data.type === 'ready') { worker = w; ok(); }
-        else if (data.type === 'hands') result(data.ms, data.tips);
+        if (data.type === 'ready') {
+          // without the graphics chip it is too slow there: try on the page instead
+          if (data.kind === 'CPU') { w.terminate(); no('worker has no GPU'); }
+          else { kind = data.kind; worker = w; ok(); }
+        }
+        else if (data.type === 'hands') result(data.ms, data.tips, data.took);
         else if (worker) { busy = false; console.error(data.msg); }
         else { w.terminate(); no(data.msg); }
       };
@@ -76,7 +157,9 @@
         const bmp = await createImageBitmap(video);
         worker.postMessage({ type: 'picture', picture: bmp, ms }, [bmp]);
       } else {
-        result(ms, local.detectForVideo(video, ms).landmarks.map(h => [h[8].x, h[8].y]));
+        const t0 = performance.now();
+        const tips = local.detectForVideo(video, ms).landmarks.map(h => [h[8].x, h[8].y]);
+        result(ms, tips, performance.now() - t0);
       }
     } catch (e) { busy = false; console.error(e); }
   }
@@ -96,7 +179,7 @@
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: false,
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } } });
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } } });
     } catch (e) {
       return fail(e.name === 'NotAllowedError'
         ? 'The browser blocked the camera. Allow it from the address bar, then reload the page.'
@@ -168,7 +251,7 @@
     poll(allowed, hide) {
       hidden = hide;
       if (allowed && state === 'idle') start();
-      const out = { status, error, frame, w: small.width, h: small.height, away,
+      const out = { status, error, speed, frame, w: small.width, h: small.height, away,
         hands: box ? [] : queue };
       queue = []; away = 0;
       return JSON.stringify(out);
