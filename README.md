@@ -9,6 +9,8 @@ Notes fly out from the centre to a 12-part ring. Flick or swipe through the ring
 
 ![Gameplay](images/gameplay.png)
 
+Play in your browser: https://soham3126.github.io/FingeRing/
+
 ## Download and play
 
 1. Open the **[Releases](../../releases)** page and download `FingeRing-share.zip` under **Assets**.
@@ -42,8 +44,6 @@ It has had very little testing so far. If it misbehaves, see [Troubleshooting](T
 
 ## More
 [How to play](HOW-TO-PLAY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Privacy](PRIVACY.md) · [Changelog](CHANGELOG.md) · [Licence](LICENSE.md) · [Third-party software](THIRD-PARTY-LICENSES.md)
-
-Play in your browser: https://soham3126.github.io/FingeRing/
 
 Found a problem? [Open an issue](../../issues).
 
